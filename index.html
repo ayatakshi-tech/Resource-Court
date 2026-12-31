@@ -1,0 +1,155 @@
+<meta charset="utf-8">
+<title>Resource Court</title>
+<meta name="claude:search" content="A desert colony simulator where you hold court over water, spice, fuel and harvesters. Find a suspected leak or theft before a sandstorm, read the verdict, and appeal it with sliders. Simulated data.">
+<style>
+/* layout: map + evidence on top, one court button, verdict and appeal below */
+:root{--bg:#f3ede4;--card:#fffaf2;--fg:#231c2e;--mut:#6d6476;--line:#d9cfc0;--acc:#2b4c9b;--bad:#b3261e;--ok:#1d7048}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#17131f;--card:#211c2c;--fg:#f0e9dd;--mut:#aaa0b8;--line:#3a3348;--acc:#8fb0ff;--bad:#ff8a80;--ok:#6fd3a0;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#17131f;--card:#211c2c;--fg:#f0e9dd;--mut:#aaa0b8;--line:#3a3348;--acc:#8fb0ff;--bad:#ff8a80;--ok:#6fd3a0;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:980px;margin:auto;padding-block:24px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:16px}
+h1{font:700 34px/1.1 Georgia,serif;margin:0}h2{font:700 18px Georgia,serif;margin:0 0 8px}p{margin:4px 0}
+.mut{color:var(--mut)}.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:16px;min-width:0}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:16px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stats b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
+button{font:600 15px system-ui;padding:9px 16px;border-radius:4px;border:1px solid var(--acc);background:transparent;color:var(--acc);cursor:pointer}
+button.main{background:var(--acc);color:var(--bg);font-size:18px;padding:13px}
+button:focus-visible,g[tabindex]:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+svg{width:100%;height:auto}g[tabindex]{cursor:pointer}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}td:first-child,th:first-child{text-align:left}
+.bad{color:var(--bad)}.ok{color:var(--ok)}
+label{display:block;margin-top:10px}input[type=range]{width:100%;accent-color:var(--acc)}
+.bar{height:14px;background:var(--line);border-radius:3px;overflow:hidden}.bar i{display:block;height:100%}
+</style>
+<main>
+<header><h1>Resource Court</h1><p class="mut">Every resource has an alibi. We check it. All data here is simulated.</p></header>
+
+<section class="card"><h2>What the colony reports</h2><div class="stats" id="stats"></div></section>
+
+<div class="row">
+<section class="card"><h2>Colony map</h2>
+<p class="mut" id="hint"></p>
+<svg id="map" viewBox="0 0 400 280" role="group" aria-label="Colony map"></svg>
+<div class="btns"><button id="tamper">Judge: tamper secretly</button><button id="random">Random secret case</button></div></section>
+<section class="card"><h2>Storm forecast</h2>
+<label for="arrive">Storm arrives in <b id="av"></b> days</label><input type="range" id="arrive" min="0" max="7" value="3">
+<label for="len">Storm lasts <b id="lv"></b> days</label><input type="range" id="len" min="3" max="14" value="8">
+<p class="mut">No new water arrives during the storm. Change the forecast to test the plan.</p>
+<button class="main" id="court" style="width:100%;margin-top:12px">Hold Court</button></section>
+</div>
+
+<section class="card"><h2>Sandworm watch</h2><div class="scroll"><table id="worms"></table></div>
+<p class="mut" id="model"></p><div class="btns"><button id="scan">New sensor readings</button></div></section>
+
+<div id="result" hidden style="display:grid;gap:16px">
+<section class="card" aria-live="polite"><h2>Verdict</h2><div id="verdict"></div></section>
+<section class="card"><h2>Evidence: reported against measured</h2><div class="scroll"><table id="ev"></table></div>
+<p class="mut">A gap above 8% is flagged. Smaller gaps are treated as meter noise.</p></section>
+<div class="row">
+<section class="card"><h2>Appeal the verdict</h2>
+<label for="homes">Homes get <b id="hv"></b> of normal water</label><input type="range" id="homes" min="60" max="100" step="5">
+<label for="mine">Spice mining runs at <b id="mv"></b></label><input type="range" id="mine" min="0" max="100" step="5">
+<label><input type="checkbox" id="fixed"> Inspection done and the gap is closed</label>
+<p class="mut">Hospitals always get 100%.</p><div class="btns"><button id="reset">Restore the court's plan</button></div></section>
+<section class="card"><h2>What your choice costs</h2><div id="outcome"></div></section>
+</div></div>
+</main>
+<script>
+const names=["Sietch North","Old Well","Dune Market","Red Ridge","Salt Flats","South Camp"],
+pos=[[80,60],[200,40],[320,70],[75,205],[205,225],[325,195]],
+homes=[90,70,110,60,80,70],spice=[22,18,30,14,20,16];
+const HOSP=60,MINE=260,STORE=7000,IN=800,FUEL=800,$=id=>document.getElementById(id);
+let secret,noise,judged=false,tampering=false,plan;
+const rnd=(a,b)=>a+Math.random()*(b-a);
+function newCase(i,type){
+  secret={i:i??Math.floor(rnd(0,6)),type:type??(Math.random()<.5?"leak":"theft"),water:Math.round(rnd(150,210))};
+  noise=names.map(()=>[rnd(-.02,.02),rnd(-.02,.02)]);
+  judged=false;$("result").hidden=true;draw();
+}
+/* the court only reads these meter values, never `secret` */
+function readings(){return names.map((n,i)=>{const s=secret.i===i;
+  const pipe=Math.round(homes[i]*(1+noise[i][0]))+(s?secret.water:0);
+  const scan=Math.round(spice[i]*(1+noise[i][1]))+(s&&secret.type==="theft"?9:0);
+  return {n,i,rep:homes[i],pipe,srep:spice[i],scan};});}
+function findings(){const r=readings();
+  const w=r.filter(x=>(x.pipe-x.rep)/x.rep>.08).sort((a,b)=>(b.pipe-b.rep)-(a.pipe-a.rep))[0];
+  const loss=w?w.pipe-w.rep:0, smug=w&&(w.scan-w.srep)/w.srep>.08;
+  return {r,w,loss,smug};}
+/* one rule per resource, per day, from today until the storm ends */
+function sim(h,m,loss){
+  const a=+$("arrive").value,d=+$("len").value,total=a+d;
+  const use=480*h+HOSP+MINE*m+loss;
+  const atStorm=STORE+(IN-use)*a;
+  const waterDays=atStorm>=0?a+atStorm/use:STORE/(use-IN);
+  const fuelDays=FUEL/(30+60*m);
+  return {a,d,total,use,waterDays,fuelDays,crates:Math.round(120*m*total),out:Math.round(10*m),ok:waterDays>=total&&fuelDays>=total};}
+/* protect homes first: cut mining before cutting homes */
+function courtPlan(loss){
+  for(let h=100;h>=60;h-=5)for(let m=cap;m>=0;m-=5){const s=sim(h/100,m/100,loss);
+    if(s.waterDays>=s.total+.5&&s.fuelDays>=s.total+.5)return {h,m};}
+  return {h:60,m:0};}
+const day=x=>x.toFixed(1);
+/* sandworm model: logistic regression trained in the browser on simulated history */
+let seed=7;const rand=()=>(seed=(seed*16807)%2147483647)/2147483647;
+function sample(){const x=[rand(),rand(),rand()];const z=7*x[0]+2*x[1]+4*x[2]-7.5;return {x,y:rand()<1/(1+Math.exp(-z))?1:0};}
+const train=Array.from({length:800},sample),test=Array.from({length:200},sample);
+let wt=[0,0,0,0];
+const prob=x=>1/(1+Math.exp(-(wt[0]+wt[1]*x[0]+wt[2]*x[1]+wt[3]*x[2])));
+for(let e=0;e<1500;e++){const g=[0,0,0,0];for(const {x,y} of train){const err=prob(x)-y;g[0]+=err;x.forEach((v,i)=>g[i+1]+=err*v);}wt=wt.map((w,i)=>w-g[i]/train.length);}
+const acc=Math.round(test.filter(t=>(prob(t.x)>.5)===(t.y===1)).length/2);
+const base=Math.round(Math.max(test.filter(t=>t.y).length,test.filter(t=>!t.y).length)/2);
+let sectors,cap=100;
+function scanSectors(){
+  sectors=["A","B","C","D","E","F"].map(n=>{const x=[Math.random(),Math.random(),Math.random()];return {n,x,p:prob(x)}});
+  const safe=sectors.filter(q=>q.p<.5).length;cap=Math.floor(safe/6*20)*5;
+  $("worms").innerHTML="<tr><th>Sector</th><th>Vibration</th><th>Sand heat</th><th>Past sightings</th><th>Worm risk</th></tr>"+sectors.map(q=>`<tr class="${q.p<.5?"":"bad"}"><td>${q.n}${q.p<.5?"":" (closed)"}</td>${q.x.map(v=>`<td>${Math.round(v*100)}</td>`).join("")}<td>${Math.round(q.p*100)}%</td></tr>`).join("");
+  $("model").textContent=`${safe} of 6 sectors are safe, so mining can run at up to ${cap}%. On 200 unseen simulated records the model is right ${acc}% of the time; always guessing the commoner answer scores ${base}%.`;
+}
+function draw(){
+  const a=+$("arrive").value,d=+$("len").value;$("av").textContent=a;$("lv").textContent=d;
+  const s=sim(1,1,0),safe=s.waterDays>=s.total;
+  $("stats").innerHTML=[["Water in tank",STORE+" kL"],["Reported use",(480+HOSP+MINE)+" kL/day"],["Fuel",FUEL+" drums"],["Harvesters","10"],["Water lasts",`<span class="${safe?"ok":"bad"}">${day(s.waterDays)} days</span>`],["Needed",s.total+" days"]]
+   .map(([k,v])=>`<div><span class="mut">${k}</span><b>${v}</b></div>`).join("");
+  $("hint").textContent=tampering?"Judge: tap one settlement while the team looks away.":judged?"The suspect is ringed in red.":"Everything looks normal. Hold court to check.";
+  const f=findings();
+  $("map").innerHTML=pos.map(([x,y])=>`<line x1="200" y1="135" x2="${x}" y2="${y}" stroke="var(--line)" stroke-width="3"/>`).join("")+
+  `<circle cx="200" cy="135" r="24" fill="var(--acc)"/><text x="200" y="140" text-anchor="middle" fill="var(--bg)" font-weight="700" font-size="13">Tank</text>`+
+  pos.map(([x,y],i)=>{const hit=judged&&f.w&&f.w.i===i;return `<g tabindex="0" role="button" aria-label="${names[i]}${hit?", suspected":""}" data-i="${i}"><circle cx="${x}" cy="${y}" r="17" fill="${hit?"var(--bad)":"var(--card)"}" stroke="${hit?"var(--bad)":"var(--fg)"}" stroke-width="2"/><text x="${x}" y="${y+33}" text-anchor="middle" fill="var(--fg)" font-size="12">${names[i]}</text></g>`}).join("");
+}
+function hold(){
+  judged=true;tampering=false;const f=findings();plan=courtPlan(f.loss);
+  $("result").hidden=false;$("homes").value=plan.h;$("mine").value=plan.m;$("fixed").checked=false;
+  const before=sim(1,1,f.loss),after=sim(plan.h/100,plan.m/100,f.loss);
+  $("verdict").innerHTML=
+   (f.w?`<p><b class="bad">Suspected ${f.smug?"theft and smuggling":"leak"}: ${f.w.n}.</b> It draws ${f.loss} kL more water per day than it reports${f.smug?`, and ${f.w.scan-f.w.srep} more crates of spice were scanned than declared`:", and its spice figures match"}.</p>`:"<p><b class='ok'>No suspect.</b> All gaps are within meter noise.</p>")+
+   `<p><b>Deadline:</b> with no action, water lasts ${day(before.waterDays)} days and fuel ${day(before.fuelDays)} days. The colony needs ${before.total}.</p>`+
+   `<p><b>Sentence:</b> homes at ${plan.h}%, mining at ${plan.m}%, hospitals at 100%, mine only in sectors ${sectors.filter(q=>q.p<.5).map(q=>q.n).join(", ")||"(none)"}${f.w?`, and send an inspector to ${f.w.n} before any penalty`:""}.</p>`+
+   (after.ok?"":"<p class='bad'><b>Rationing alone is not enough.</b> Close the gap or find emergency supplies.</p>");
+  $("ev").innerHTML="<tr><th>Settlement</th><th>Water reported</th><th>Water measured</th><th>Spice declared</th><th>Spice scanned</th></tr>"+
+   f.r.map(x=>{const hit=f.w&&x.i===f.w.i;return `<tr class="${hit?"bad":""}"><td>${x.n}${hit?" (flagged)":""}</td><td>${x.rep}</td><td>${x.pipe}</td><td>${x.srep}</td><td>${x.scan}</td></tr>`}).join("");
+  draw();appeal();
+}
+function appeal(){
+  const h=+$("homes").value,m=+$("mine").value,f=findings(),loss=$("fixed").checked?0:f.loss;
+  $("hv").textContent=h+"%";$("mv").textContent=m+"%";
+  const s=sim(h/100,m/100,loss);
+  const bar=(k,v)=>`<p>${k}: <b class="${v>=s.total?"ok":"bad"}">${day(v)} of ${s.total} days</b></p><div class="bar"><i style="width:${Math.min(100,v/s.total*100)}%;background:var(--${v>=s.total?"ok":"bad"})"></i></div>`;
+  $("outcome").innerHTML=(m>cap?`<p class="bad"><b>Sandworm warning:</b> mining above ${cap}% sends harvesters into closed sectors.</p>`:"")+`<p><b class="${s.ok?"ok":"bad"}">${s.ok?"The colony survives the storm.":"The colony runs out before the storm ends."}</b></p>`+bar("Water",s.waterDays)+bar("Fuel",s.fuelDays)+
+  `<p>Spice mined: <b>${s.crates} crates</b></p><p>Harvesters exposed to the storm: <b>${s.out} of 10</b></p><p>Homes go without <b>${Math.round(480*(1-h/100))} kL</b> a day</p>`;
+}
+function pick(e){const g=e.target.closest("g[data-i]");if(!g||!tampering)return;tampering=false;newCase(+g.dataset.i);}
+$("map").addEventListener("click",pick);
+$("map").addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();pick(e)}});
+$("tamper").onclick=()=>{tampering=true;judged=false;$("result").hidden=true;draw()};
+$("random").onclick=()=>{tampering=false;newCase()};
+$("court").onclick=hold;
+["arrive","len"].forEach(id=>$(id).oninput=()=>{judged?hold():draw()});
+["homes","mine","fixed"].forEach(id=>$(id).oninput=appeal);
+$("reset").onclick=hold;
+$("scan").onclick=()=>{scanSectors();if(judged)hold()};
+scanSectors();
+newCase(3,"theft");
+</script>
